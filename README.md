@@ -17,6 +17,17 @@ in welchen Ordnern die Kopien liegen. Du entscheidest selbst, welche Kopien gel�
 - Sicherheit: Pro Gruppe bleibt immer mindestens eine Kopie erhalten. Vor dem Löschen wird nachgefragt,
   und es wird geprüft, ob die behaltene Kopie noch unverändert vorhanden ist.
 - Fortschrittsanzeige mit Abbrechen; der Bildschirm bleibt während der Suche an
+- **Ähnliche Bilder** (eigener Modus, in den Einstellungen einschaltbar): findet Fotoserien sowie
+  verkleinerte oder neu gespeicherte Kopien. Die Empfindlichkeit ist einstellbar (streng bis locker).
+- **Papierkorb** (abschaltbar): Gelöschte Dateien landen zuerst im Papierkorb und lassen sich
+  wiederherstellen. Aufbewahrung einstellbar: 7, 14, 30 oder 60 Tage, danach automatisch endgültig gelöscht.
+- **Schneller erneut scannen** (abschaltbar): Prüfsummen werden gespeichert; beim nächsten Scan werden
+  nur neue oder geänderte Dateien neu berechnet. Der Byte-für-Byte-Vergleich läuft trotzdem immer.
+- **Statistik**: wie viel Speicher pro Ordner frei wird (z. B. WhatsApp, Telegram, Download)
+- **Geschützte Ordner**: Dateien darin werden verglichen und angezeigt, aber nie zum Löschen vorgeschlagen
+  und lassen sich nicht löschen. Schützen über ⋮ an einer Datei oder in den Einstellungen.
+- **Vergleichsansicht**: zwei Dateien übereinander (quer: nebeneinander) mit Auflösung, Größe und Datum,
+  Vollbild mit Zoom und Videowiedergabe
 
 ## So wird 100 % sicher verglichen
 
@@ -29,7 +40,25 @@ Erst wenn alle vier Stufen übereinstimmen, gilt eine Datei als Duplikat. Diesel
 die über zwei Pfade erreichbar ist (z. B. per Symlink), wird erkannt und **nicht** als Duplikat gewertet.
 
 Hinweis: Ein Bild, das verkleinert, neu komprimiert oder bearbeitet wurde (z. B. von WhatsApp), ist
-technisch nicht mehr identisch und wird deshalb bewusst nicht als Duplikat angezeigt.
+technisch nicht mehr identisch und wird deshalb im exakten Modus bewusst nicht als Duplikat angezeigt.
+Dafür gibt es den Modus „Ähnliche Bilder“.
+
+## So funktioniert „Ähnliche Bilder“
+
+Jedes Bild wird auf 9 × 8 Graustufen-Pixel verkleinert. Daraus entsteht ein 64-Bit-Fingerabdruck
+(Differenz-Hash), der festhält, ob es von Pixel zu Pixel heller oder dunkler wird. Kopien mit anderer
+Auflösung oder Kompression haben fast denselben Fingerabdruck. Die Empfindlichkeit legt fest, wie viele
+der 64 Bits sich höchstens unterscheiden dürfen. Ähnliche Bilder sind **nicht identisch**: Vor dem
+Löschen am besten die Vergleichsansicht nutzen. Die Auto-Auswahl „Größte Datei (beste Qualität)
+behalten“ ist hier meist die richtige.
+
+## Papierkorb
+
+Dateien werden in den versteckten Ordner `.Duplikato-Papierkorb` auf demselben Speicher verschoben
+(interner Speicher bzw. SD-Karte). Er enthält eine `.nomedia`-Datei, damit die Galerie ihn nicht anzeigt.
+Beim Wiederherstellen kommt die Datei an ihren alten Ort; liegt dort inzwischen eine andere Datei,
+wird ein Zusatz wie „(1)“ angehängt. Wird die App deinstalliert, bleibt der Ordner bestehen und kann
+von Hand gelöscht werden.
 
 ## APK herunterladen (ohne selbst zu bauen)
 
@@ -82,13 +111,14 @@ Android 8.0 (API 26) oder neuer.
 | 11 und neuer | „Zugriff auf alle Dateien“ (`MANAGE_EXTERNAL_STORAGE`) |
 | 8 bis 10 | Speicherzugriff (`READ`/`WRITE_EXTERNAL_STORAGE`) |
 
-Gelöschte Dateien werden endgültig gelöscht (nicht in den Papierkorb verschoben) und der Mediathek
-gemeldet, damit sie auch aus der Galerie verschwinden.
+Gelöschte oder in den Papierkorb verschobene Dateien werden der Mediathek gemeldet, damit sie auch
+aus der Galerie verschwinden.
 
 ## Projektaufbau
 
 ```
-core/   Reines Kotlin: Dateisuche, Vergleich in vier Stufen, Auto-Auswahl, Unit-Tests
+core/   Reines Kotlin: Dateisuche, Vergleich in vier Stufen, ähnliche Bilder, Cache,
+        Papierkorb, geschützte Ordner, Statistik, Auto-Auswahl, Unit-Tests
 app/    Android-App mit Jetpack Compose (Material 3)
 ```
 
