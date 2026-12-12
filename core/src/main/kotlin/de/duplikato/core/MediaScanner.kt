@@ -53,7 +53,8 @@ class MediaScanner(private val options: ScanOptions = ScanOptions()) {
         val p = path.lowercase()
         // App-private Ordner sind ohnehin gesperrt; der Papierkorb von Galerie-Apps wird übersprungen.
         return p.endsWith("/android/data") || p.endsWith("/android/obb") ||
-            p.contains("/.trash") || p.contains("/.thumbnails")
+            p.contains("/.trash") || p.contains("/.thumbnails") ||
+            p.endsWith("/" + TrashStore.DIR_NAME.lowercase())
     }
 
     companion object {

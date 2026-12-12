@@ -20,19 +20,26 @@ data class MediaFile(
     val folder: String get() = path.substringBeforeLast('/', "")
 }
 
-/** Eine Gruppe von Dateien, die Byte für Byte identisch sind. */
+/**
+ * Eine Gruppe zusammengehöriger Dateien. Bei [exact] = true sind alle Dateien Byte für Byte
+ * identisch; sonst handelt es sich um ähnliche Bilder (siehe [SimilarFinder]).
+ */
 data class DuplicateGroup(
-    val sha256: String,
-    val size: Long,
+    val id: String,
     val files: List<MediaFile>,
+    val exact: Boolean = true,
+    /** Größter Bildabstand innerhalb der Gruppe (nur bei ähnlichen Bildern). */
+    val maxDistance: Int = 0,
 ) {
     val type: MediaType get() = files.first().type
-    /** Speicher, der frei wird, wenn nur eine Kopie behalten wird. */
-    val wastedBytes: Long get() = size * (files.size - 1)
+    val size: Long get() = files.first().size
+    val totalBytes: Long get() = files.sumOf { it.size }
+    /** Speicher, der frei wird, wenn nur die größte Datei behalten wird. */
+    val wastedBytes: Long get() = totalBytes - files.maxOf { it.size }
 }
 
 /** Phasen des Suchlaufs, für die Fortschrittsanzeige. */
-enum class ScanPhase { COLLECTING, QUICK_CHECK, FULL_HASH, BYTE_COMPARE, DONE }
+enum class ScanPhase { COLLECTING, QUICK_CHECK, FULL_HASH, BYTE_COMPARE, SIMILAR_HASH, SIMILAR_GROUP, DONE }
 
 data class ScanProgress(
     val phase: ScanPhase,
@@ -66,6 +73,8 @@ data class ScanOptions(
 class DuplicateFinder(
     private val chunkSize: Int = 64 * 1024,
     private val bufferSize: Int = 1024 * 1024,
+    /** Optionaler Cache für Prüfsummen. Der Byte-Vergleich läuft trotzdem immer. */
+    private val cache: HashCache? = null,
 ) {
 
     fun findDuplicates(
@@ -90,7 +99,7 @@ class DuplicateFinder(
             for (file in group) {
                 checkCancelled(isCancelled)
                 onProgress(ScanProgress(ScanPhase.QUICK_CHECK, done, quickCandidates, file.path))
-                val hash = safe { partialHash(File(file.path)) }
+                val hash = cached(file, HashCache.PARTIAL) { safe { partialHash(File(file.path)) } }
                 if (hash != null) byQuick.getOrPut(hash) { mutableListOf() }.add(file)
                 done++
             }
@@ -110,14 +119,16 @@ class DuplicateFinder(
                 onProgress(
                     ScanProgress(ScanPhase.FULL_HASH, done, fullCandidates, file.path, bytesDone, bytesTotal)
                 )
-                val hash = safe {
-                    fullHash(File(file.path), isCancelled) { read ->
-                        onProgress(
-                            ScanProgress(
-                                ScanPhase.FULL_HASH, done, fullCandidates, file.path,
-                                bytesDone + read, bytesTotal,
+                val hash = cached(file, HashCache.FULL) {
+                    safe {
+                        fullHash(File(file.path), isCancelled) { read ->
+                            onProgress(
+                                ScanProgress(
+                                    ScanPhase.FULL_HASH, done, fullCandidates, file.path,
+                                    bytesDone + read, bytesTotal,
+                                )
                             )
-                        )
+                        }
                     }
                 }
                 if (hash != null) byFull.getOrPut(hash) { mutableListOf() }.add(file)
@@ -147,12 +158,19 @@ class DuplicateFinder(
                 }
             }
             clusters.filter { it.size > 1 }.forEach { cluster ->
-                result += DuplicateGroup(hash, cluster.first().size, cluster.sortedBy { it.path })
+                result += DuplicateGroup("$hash-${cluster.first().path}", cluster.sortedBy { it.path })
             }
         }
 
         onProgress(ScanProgress(ScanPhase.DONE, result.size, result.size))
         return result.sortedByDescending { it.wastedBytes }
+    }
+
+    private inline fun cached(file: MediaFile, kind: String, compute: () -> String?): String? {
+        cache?.get(file, kind)?.let { return it }
+        val value = compute() ?: return null
+        cache?.put(file, kind, value)
+        return value
     }
 
     /** SHA-256 über Anfang, Mitte und Ende der Datei. Kleine Dateien werden komplett gelesen. */

@@ -1,6 +1,7 @@
 package de.duplikato.app.ui
 
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -17,7 +18,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
@@ -38,6 +43,9 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
@@ -64,7 +72,8 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.duplikato.app.MainViewModel
-import de.duplikato.app.Screen
+import de.duplikato.app.Page
+import de.duplikato.app.ScanMode
 import de.duplikato.app.Storage
 import de.duplikato.app.formatBytes
 import de.duplikato.core.ScanOptions
@@ -84,23 +93,61 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
         }
     }
 
+    BackHandler(enabled = state.page != Page.START && state.page != Page.SCANNING) {
+        if (state.page == Page.RESULTS) vm.newScan() else vm.back()
+    }
+
+    val title = when (state.page) {
+        Page.SETTINGS -> "Einstellungen"
+        Page.TRASH -> "Papierkorb"
+        Page.STATS -> "Statistik"
+        Page.COMPARE -> "Vergleich"
+        else -> "Duplikato"
+    }
+    val subPage = state.page in setOf(Page.SETTINGS, Page.TRASH, Page.STATS, Page.COMPARE)
+
     Scaffold(
         topBar = {
             TopAppBar(
+                navigationIcon = {
+                    if (subPage) {
+                        IconButton(onClick = vm::back) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück")
+                        }
+                    }
+                },
                 title = {
                     Column {
-                        Text("Duplikato", fontWeight = FontWeight.Bold)
-                        Text(
-                            "Doppelte Bilder & Videos finden",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Text(title, fontWeight = FontWeight.Bold)
+                        if (!subPage) {
+                            Text(
+                                when (state.results?.mode) {
+                                    ScanMode.SIMILAR -> "Ähnliche Bilder"
+                                    else -> "Doppelte Bilder & Videos finden"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 },
                 actions = {
-                    if (state.screen is Screen.Results) {
-                        IconButton(onClick = vm::backToStart) {
+                    if (state.page == Page.RESULTS) {
+                        IconButton(onClick = { vm.open(Page.STATS) }) {
+                            Icon(Icons.Filled.BarChart, contentDescription = "Statistik")
+                        }
+                        IconButton(onClick = vm::newScan) {
                             Icon(Icons.Filled.Refresh, contentDescription = "Neue Suche")
+                        }
+                    }
+                    if (state.page == Page.START || state.page == Page.RESULTS) {
+                        if (state.settings.trashEnabled || state.trash.isNotEmpty()) {
+                            IconButton(onClick = { vm.open(Page.TRASH) }) {
+                                Icon(Icons.Filled.DeleteSweep, contentDescription = "Papierkorb")
+                            }
+                        }
+                        IconButton(onClick = { vm.open(Page.SETTINGS) }) {
+                            Icon(Icons.Filled.Settings, contentDescription = "Einstellungen")
                         }
                     }
                 },
@@ -109,25 +156,40 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
-            when (val screen = state.screen) {
-                is Screen.Start -> StartScreen(
+            when (state.page) {
+                Page.START -> StartScreen(
                     options = state.options,
+                    mode = state.mode,
+                    similarEnabled = state.settings.similarEnabled,
                     onOptions = vm::setOptions,
+                    onMode = vm::setMode,
                     onStart = vm::startScan,
                 )
-                is Screen.Scanning -> ScanningScreen(screen, onCancel = vm::cancelScan)
-                is Screen.Results -> ResultsScreen(state, screen, vm)
+                Page.SCANNING -> ScanningScreen(state.progress, state.filesFound, onCancel = vm::cancelScan)
+                Page.RESULTS -> state.results?.let { ResultsScreen(state, it, vm) }
+                Page.SETTINGS -> SettingsScreen(state, vm)
+                Page.TRASH -> TrashScreen(state, vm)
+                Page.STATS -> state.results?.let { StatsScreen(state, it) }
+                Page.COMPARE -> {
+                    val group = state.results?.groups?.firstOrNull { it.id == state.compareGroupId }
+                    if (group != null) CompareScreen(state, group, vm) else LaunchedEffect(Unit) { vm.back() }
+                }
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StartScreen(
     options: ScanOptions,
+    mode: ScanMode,
+    similarEnabled: Boolean,
     onOptions: (ScanOptions) -> Unit,
+    onMode: (ScanMode) -> Unit,
     onStart: () -> Unit,
 ) {
+    val similar = similarEnabled && mode == ScanMode.SIMILAR
     val context = LocalContext.current
     var hasAccess by remember { mutableStateOf(Storage.hasFullAccess(context)) }
 
@@ -194,7 +256,27 @@ private fun StartScreen(
             }
         }
 
-        Card {
+        if (similarEnabled) {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                ScanMode.entries.forEachIndexed { i, m ->
+                    SegmentedButton(
+                        selected = mode == m,
+                        onClick = { onMode(m) },
+                        shape = SegmentedButtonDefaults.itemShape(i, ScanMode.entries.size),
+                    ) { Text(m.label) }
+                }
+            }
+            if (similar) {
+                Text(
+                    "Findet Fotoserien sowie verkleinerte oder neu gespeicherte Kopien (z. B. von WhatsApp). " +
+                        "Diese Bilder sind nicht identisch. Prüfe sie vor dem Löschen in der Vergleichsansicht.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        if (!similar) Card {
             Column(Modifier.padding(vertical = 8.dp)) {
                 OptionRow(Icons.Filled.Image, "Bilder", "JPG, PNG, HEIC, WebP, GIF, RAW …", options.includeImages) {
                     onOptions(options.copy(includeImages = it))
@@ -213,15 +295,15 @@ private fun StartScreen(
 
         Button(
             onClick = onStart,
-            enabled = hasAccess && (options.includeImages || options.includeVideos),
+            enabled = hasAccess && (similar || options.includeImages || options.includeVideos),
             modifier = Modifier.fillMaxWidth().height(56.dp),
         ) {
             Icon(Icons.Filled.Search, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Suche starten", style = MaterialTheme.typography.titleMedium)
+            Text(if (similar) "Ähnliche Bilder suchen" else "Suche starten", style = MaterialTheme.typography.titleMedium)
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+        if (!similar) Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.VerifiedUser, contentDescription = null)
@@ -265,21 +347,20 @@ private fun OptionRow(
 }
 
 @Composable
-private fun ScanningScreen(screen: Screen.Scanning, onCancel: () -> Unit) {
+private fun ScanningScreen(p: ScanProgress, filesFound: Int, onCancel: () -> Unit) {
     // Bildschirm während der Suche anlassen, damit sie nicht unterbrochen wird.
     val view = LocalView.current
     DisposableEffect(Unit) {
         view.keepScreenOn = true
         onDispose { view.keepScreenOn = false }
     }
-    val p = screen.progress
     Column(
         Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(phaseTitle(p.phase), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text(phaseDescription(p, screen.filesFound), style = MaterialTheme.typography.bodyMedium)
+        Text(phaseDescription(p, filesFound), style = MaterialTheme.typography.bodyMedium)
 
         val fraction = progressFraction(p)
         if (fraction != null) {
@@ -303,7 +384,7 @@ private fun ScanningScreen(screen: Screen.Scanning, onCancel: () -> Unit) {
             }
         }
 
-        StepIndicator(p.phase)
+        if (p.phase != ScanPhase.SIMILAR_HASH && p.phase != ScanPhase.SIMILAR_GROUP) StepIndicator(p.phase)
 
         OutlinedButton(onClick = onCancel) {
             Icon(Icons.Filled.Close, contentDescription = null)
@@ -345,6 +426,8 @@ private fun phaseTitle(phase: ScanPhase) = when (phase) {
     ScanPhase.QUICK_CHECK -> "Schnelltest läuft …"
     ScanPhase.FULL_HASH -> "Prüfsummen werden berechnet …"
     ScanPhase.BYTE_COMPARE -> "Byte-für-Byte-Vergleich …"
+    ScanPhase.SIMILAR_HASH -> "Bilder werden analysiert …"
+    ScanPhase.SIMILAR_GROUP -> "Ähnliche Bilder werden gruppiert …"
     ScanPhase.DONE -> "Fertig"
 }
 
@@ -353,6 +436,8 @@ private fun phaseDescription(p: ScanProgress, found: Int) = when (p.phase) {
     ScanPhase.QUICK_CHECK -> if (p.total > 0) "${p.processed} von ${p.total} Kandidaten mit gleicher Größe" else "$found Dateien werden vorbereitet"
     ScanPhase.FULL_HASH -> "${p.processed} von ${p.total} Dateien · ${formatBytes(p.bytesProcessed)} von ${formatBytes(p.bytesTotal)}"
     ScanPhase.BYTE_COMPARE -> "${p.processed} von ${p.total} Kopien bestätigt"
+    ScanPhase.SIMILAR_HASH -> "${p.processed} von ${p.total} Bildern"
+    ScanPhase.SIMILAR_GROUP -> "${p.processed} von ${p.total} Bildern"
     ScanPhase.DONE -> ""
 }
 
@@ -363,19 +448,35 @@ private fun progressFraction(p: ScanProgress): Float? = when {
 }
 
 @Composable
-fun ConfirmDeleteDialog(count: Int, bytes: Long, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+fun ConfirmDeleteDialog(
+    count: Int,
+    bytes: Long,
+    trash: Boolean,
+    trashDays: Int,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("$count Dateien löschen?") },
+        title = { Text(if (trash) "$count Dateien in den Papierkorb?" else "$count Dateien löschen?") },
         text = {
             Text(
-                "Es werden ${formatBytes(bytes)} frei. Die Dateien werden endgültig gelöscht " +
-                    "und landen nicht im Papierkorb. Von jeder Gruppe bleibt mindestens eine Kopie erhalten."
+                if (trash) {
+                    "Die Dateien (${formatBytes(bytes)}) werden in den Papierkorb verschoben und können " +
+                        "$trashDays Tage lang wiederhergestellt werden. Danach werden sie endgültig gelöscht. " +
+                        "Von jeder Gruppe bleibt mindestens eine Kopie erhalten."
+                } else {
+                    "Es werden ${formatBytes(bytes)} frei. Die Dateien werden endgültig gelöscht " +
+                        "und landen nicht im Papierkorb. Von jeder Gruppe bleibt mindestens eine Kopie erhalten."
+                }
             )
         },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text("Endgültig löschen", color = MaterialTheme.colorScheme.error)
+                Text(
+                    if (trash) "In den Papierkorb" else "Endgültig löschen",
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
